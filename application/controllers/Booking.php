@@ -23,6 +23,87 @@
  */
 class Booking extends EA_Controller
 {
+    /**
+     * Nolapenses client-specific public calendars.
+     *
+     * Add one entry per client slug to expose URLs such as:
+     * https://calendario.nolapenses.com.ar/anamaldonado
+     *
+     * provider_ids and service_ids must match the Easy!Appointments database IDs.
+     */
+    private array $nolapenses_client_calendars = [
+        'anamaldonado' => [
+            'company_name' => 'Ana Maldonado | Nolapenses Turnos',
+            'provider_ids' => [2],
+            'service_ids' => [1, 2, 3, 4, 5, 6, 7],
+            'hide_provider_select' => true,
+        ],
+    ];
+
+    /**
+     * Ana-specific service availability rules.
+     *
+     * Easy!Appointments natively calculates availability from provider working plans,
+     * not from per-service schedules. These rules narrow the public booking slots
+     * for Ana so each service only appears at the times she defined.
+     */
+    private array $ana_service_time_rules = [
+        // Consulta odontológica, urgencia, limpieza and arreglo.
+        1 => [
+            'monday' => ['13:00'],
+            'tuesday' => ['16:00', '17:00', '18:00'],
+            'wednesday' => ['16:00', '17:00', '18:00'],
+            'thursday' => ['16:00', '17:00', '18:00'],
+            'friday' => ['13:00'],
+        ],
+        // Consulta Camioneros.
+        2 => [
+            'monday' => ['11:30'],
+            'thursday' => ['18:00'],
+            'friday' => ['11:30'],
+        ],
+        3 => [
+            'monday' => ['13:00'],
+            'tuesday' => ['16:00', '17:00', '18:00'],
+            'wednesday' => ['16:00', '17:00', '18:00'],
+            'thursday' => ['16:00', '17:00', '18:00'],
+            'friday' => ['13:00'],
+        ],
+        4 => [
+            'monday' => ['13:00'],
+            'tuesday' => ['16:00', '17:00', '18:00'],
+            'wednesday' => ['16:00', '17:00', '18:00'],
+            'thursday' => ['16:00', '17:00', '18:00'],
+            'friday' => ['13:00'],
+        ],
+        5 => [
+            'monday' => ['13:00'],
+            'tuesday' => ['16:00', '17:00', '18:00'],
+            'wednesday' => ['16:00', '17:00', '18:00'],
+            'thursday' => ['16:00', '17:00', '18:00'],
+            'friday' => ['13:00'],
+        ],
+        // Conducto / Endodoncia and Incrustación.
+        6 => [
+            'monday' => ['09:30', '12:00'],
+            'tuesday' => ['16:00'],
+            'wednesday' => ['16:00'],
+            'thursday' => ['16:00'],
+            'friday' => ['09:30', '12:00'],
+            'saturday' => ['10:00'],
+        ],
+        7 => [
+            'monday' => ['09:30', '12:00'],
+            'tuesday' => ['16:00'],
+            'wednesday' => ['16:00'],
+            'thursday' => ['16:00'],
+            'friday' => ['09:30', '12:00'],
+            'saturday' => ['10:00'],
+        ],
+    ];
+
+    private ?array $active_client_calendar = null;
+
     public array $allowed_customer_fields = [
         'id',
         'first_name',
@@ -113,6 +194,24 @@ class Booking extends EA_Controller
     }
 
     /**
+     * Render a client-specific public booking calendar by slug.
+     */
+    public function client(string $client_slug): void
+    {
+        $client_slug = preg_replace('/[^a-z0-9\-]/', '', strtolower($client_slug));
+
+        if (!isset($this->nolapenses_client_calendars[$client_slug])) {
+            show_404();
+
+            return;
+        }
+
+        $this->active_client_calendar = $this->nolapenses_client_calendars[$client_slug];
+
+        $this->index();
+    }
+
+    /**
      * Render the booking page.
     /**
      * Render the booking page.
@@ -127,7 +226,7 @@ class Booking extends EA_Controller
             return;
         }
 
-        $company_name = setting('company_name');
+        $company_name = $this->active_client_calendar['company_name'] ?? setting('company_name');
         $company_logo = setting('company_logo');
         $company_color = setting('company_color');
         $disable_booking = setting('disable_booking');
@@ -159,6 +258,14 @@ class Booking extends EA_Controller
 
         $available_services = $this->services_model->get_available_services(true);
         $available_providers = $this->providers_model->get_available_providers(true);
+
+        if ($this->active_client_calendar) {
+            $service_ids = array_map('intval', $this->active_client_calendar['service_ids'] ?? []);
+            $provider_ids = array_map('intval', $this->active_client_calendar['provider_ids'] ?? []);
+
+            $available_services = array_values(array_filter($available_services, static fn ($service) => in_array((int) $service['id'], $service_ids, true)));
+            $available_providers = array_values(array_filter($available_providers, static fn ($provider) => in_array((int) $provider['id'], $provider_ids, true)));
+        }
 
         foreach ($available_providers as &$available_provider) {
             // Only expose the required provider data.
@@ -309,6 +416,8 @@ class Booking extends EA_Controller
             'customer_token' => $customer_token,
             'default_language' => setting('default_language'),
             'default_timezone' => setting('default_timezone'),
+            'hide_provider_select' => (bool) ($this->active_client_calendar['hide_provider_select'] ?? false),
+            'fixed_provider_id' => $this->active_client_calendar['provider_ids'][0] ?? null,
         ]);
 
         html_vars([
@@ -357,6 +466,7 @@ class Booking extends EA_Controller
             'appointment_data' => $appointment,
             'provider_data' => $provider ? filter_sensitive_user_data($provider) : null,
             'customer_data' => $customer,
+            'hide_provider_select' => (bool) ($this->active_client_calendar['hide_provider_select'] ?? false),
         ]);
 
         $this->load->view('pages/booking');
@@ -751,6 +861,13 @@ class Booking extends EA_Controller
                         $exclude_appointment_id,
                     );
 
+                    $provider_available_hours = $this->apply_nolapenses_service_time_rules(
+                        $selected_date,
+                        $service,
+                        $provider,
+                        $provider_available_hours,
+                    );
+
                     $available_hours = array_merge($available_hours, $provider_available_hours);
                 }
 
@@ -768,12 +885,71 @@ class Booking extends EA_Controller
                     $provider,
                     $exclude_appointment_id,
                 );
+
+                $response = $this->apply_nolapenses_service_time_rules($selected_date, $service, $provider, $response);
             }
 
             json_response($response);
         } catch (Throwable $e) {
             json_exception($e);
         }
+    }
+
+    /**
+     * Apply Nolapenses/Ana public service-time rules on top of the native provider availability.
+     */
+    private function apply_nolapenses_service_time_rules(
+        string $date,
+        array $service,
+        array $provider,
+        array $available_hours,
+    ): array {
+        if ((int) ($provider['id'] ?? 0) !== 2) {
+            return $available_hours;
+        }
+
+        $service_id = (int) ($service['id'] ?? 0);
+
+        if (!isset($this->ana_service_time_rules[$service_id])) {
+            return $available_hours;
+        }
+
+        $weekday = strtolower(date('l', strtotime($date)));
+        $allowed_hours = $this->ana_service_time_rules[$service_id][$weekday] ?? [];
+
+        if (!$allowed_hours) {
+            return [];
+        }
+
+        if (in_array($service_id, [1, 3, 4, 5], true) && in_array($weekday, ['monday', 'friday'], true)) {
+            // The 13:00 one-hour slot is only offered if there is no conducto/incrustación at 12:00.
+            if ($this->ana_has_noon_long_treatment($date, (int) $provider['id'])) {
+                $allowed_hours = array_values(array_diff($allowed_hours, ['13:00']));
+            }
+        }
+
+        return array_values(array_intersect($available_hours, $allowed_hours));
+    }
+
+    /**
+     * Detect whether Ana already has a 12:00 conducto/incrustación on the selected date.
+     */
+    private function ana_has_noon_long_treatment(string $date, int $provider_id): bool
+    {
+        $matches = $this->appointments_model->get([
+            'id_users_provider' => $provider_id,
+            'is_unavailability' => false,
+            'DATE(start_datetime)' => $date,
+            'TIME(start_datetime)' => '12:00:00',
+        ]);
+
+        foreach ($matches as $appointment) {
+            if (in_array((int) ($appointment['id_services'] ?? 0), [6, 7], true)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -837,6 +1013,13 @@ class Booking extends EA_Controller
                         $service,
                         $provider,
                         $exclude_appointment_id,
+                    );
+
+                    $available_hours = $this->apply_nolapenses_service_time_rules(
+                        $current_date->format('Y-m-d'),
+                        $service,
+                        $provider,
+                        $available_hours,
                     );
 
                     if (!empty($available_hours)) {

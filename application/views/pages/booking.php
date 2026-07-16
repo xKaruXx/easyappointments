@@ -62,6 +62,56 @@
 <script src="<?= asset_url('assets/js/utils/lang.js') ?>"></script>
 <script src="<?= asset_url('assets/js/utils/ui.js') ?>"></script>
 <script src="<?= asset_url('assets/js/http/booking_http_client.js') ?>"></script>
-<script src="<?= asset_url('assets/js/pages/booking.js') ?>"></script>
+<script src="<?= asset_url('assets/js/pages/booking.js') ?>?v=nolapenses-20260716-4"></script>
+
+<?php if (vars('hide_provider_select')): ?>
+<script>
+    (function () {
+        function applyFixedProviderUi() {
+            var fixedProviderId = vars('fixed_provider_id');
+            var $provider = $('#select-provider');
+            var $service = $('#select-service');
+            var selectedService = $service.find('option:selected').text().trim() || lang('service');
+
+            if (fixedProviderId && $provider.length) {
+                $provider.val(String(fixedProviderId));
+                $provider.closest('.mb-3').prop('hidden', true).hide();
+                $provider.parent().prop('hidden', true).hide();
+            }
+
+            var label = selectedService === lang('please_select') ? lang('service') : selectedService;
+            $('.display-booking-selection').each(function () {
+                var current = $(this).text().trim();
+                if (!current || current.indexOf('│') !== -1 || current === lang('service') || current === lang('provider')) {
+                    $(this).text(label);
+                }
+            });
+        }
+
+        $(document).ready(function () {
+            applyFixedProviderUi();
+            $('#select-service, #select-provider').on('change', function () {
+                setTimeout(applyFixedProviderUi, 0);
+                setTimeout(applyFixedProviderUi, 150);
+                setTimeout(applyFixedProviderUi, 500);
+            });
+            $(document).on('click', '.button-next, .button-back, .book-step', function () {
+                setTimeout(applyFixedProviderUi, 0);
+                setTimeout(applyFixedProviderUi, 150);
+                setTimeout(applyFixedProviderUi, 500);
+            });
+
+            var target = document.querySelector('.display-booking-selection');
+            if (target) {
+                new MutationObserver(function () {
+                    if (target.textContent.indexOf('│') !== -1) {
+                        applyFixedProviderUi();
+                    }
+                }).observe(target, {childList: true, characterData: true, subtree: true});
+            }
+        });
+    })();
+</script>
+<?php endif; ?>
 
 <?php end_section('scripts'); ?>

@@ -168,9 +168,9 @@ App.Pages.Booking = (function () {
 
         App.Utils.UI.setDateTimePickerValue($selectDate, new Date());
 
-        const browserTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-        const isTimezoneSupported = $selectTimezone.find(`option[value="${browserTimezone}"]`).length > 0;
-        $selectTimezone.val(isTimezoneSupported ? browserTimezone : 'UTC');
+        const defaultTimezone = vars('default_timezone') || 'America/Buenos_Aires';
+        const isDefaultTimezoneSupported = $selectTimezone.find(`option[value="${defaultTimezone}"]`).length > 0;
+        $selectTimezone.val(isDefaultTimezoneSupported ? defaultTimezone : 'UTC');
 
         // Bind the event handlers (might not be necessary every time we use this class).
         addEventListeners();
@@ -204,6 +204,11 @@ App.Pages.Booking = (function () {
             }
 
             $selectService.trigger('change'); // Load the available hours.
+
+            if (Boolean(vars('hide_provider_select')) && vars('fixed_provider_id')) {
+                $selectProvider.val(String(vars('fixed_provider_id'))).trigger('change');
+                $selectProvider.closest('.mb-3').prop('hidden', true).hide();
+            }
 
             // Check if a specific provider was selected.
             const selectedProviderId = App.Utils.Url.queryParam('provider');
@@ -358,7 +363,9 @@ App.Pages.Booking = (function () {
             const serviceId = $selectService.val();
             const previousProviderId = $selectProvider.val();
 
-            $selectProvider.parent().prop('hidden', !Boolean(serviceId));
+            const hideProviderSelect = Boolean(vars('hide_provider_select')) && vars('fixed_provider_id');
+
+            $selectProvider.parent().prop('hidden', hideProviderSelect || !Boolean(serviceId));
 
             $selectProvider.empty();
 
@@ -387,6 +394,11 @@ App.Pages.Booking = (function () {
 
             if (providerOptionCount === 2) {
                 $selectProvider.find('option[value=""]').remove();
+            }
+
+            if (hideProviderSelect) {
+                $selectProvider.val(String(vars('fixed_provider_id')));
+                $selectProvider.parent().prop('hidden', true).hide();
             }
 
             // Add the "Any Provider" entry
@@ -688,14 +700,15 @@ App.Pages.Booking = (function () {
     function updateConfirmFrame() {
         const serviceId = $selectService.val();
         const providerId = $selectProvider.val();
+        const hideProviderSelect = Boolean(vars('hide_provider_select')) && vars('fixed_provider_id');
 
-        $displayBookingSelection.text(`${lang('service')} │ ${lang('provider')}`); // Notice: "│" is a custom ASCII char
+        $displayBookingSelection.text(hideProviderSelect ? lang('service') : `${lang('service')} │ ${lang('provider')}`); // Notice: "│" is a custom ASCII char
 
         const serviceOptionText = serviceId ? $selectService.find('option:selected').text() : lang('service');
         const providerOptionText = providerId ? $selectProvider.find('option:selected').text() : lang('provider');
 
         if (serviceId || providerId) {
-            $displayBookingSelection.text(`${serviceOptionText} │ ${providerOptionText}`);
+            $displayBookingSelection.text(hideProviderSelect ? serviceOptionText : `${serviceOptionText} │ ${providerOptionText}`);
         }
 
         if (!$availableHours.find('.selected-hour').text()) {

@@ -51,7 +51,11 @@
 
 require_once __DIR__ . '/../helpers/routes_helper.php';
 
-$route['default_controller'] = 'booking';
+$route['default_controller'] = 'nolapenses_calendars';
+
+// Nolapenses public client calendars.
+$route['anamaldonado'] = 'booking/client/anamaldonado';
+$route['booking'] = 'booking';
 
 $route['404_override'] = '';
 

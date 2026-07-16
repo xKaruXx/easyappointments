@@ -11,8 +11,8 @@
 <div id="frame-footer" class="p-3 text-center border-top">
     <small class="d-block d-md-flex">
         <span class="footer-powered-by small d-block w-100 w-md-50 text-center text-md-start p-1 pe-md-0">
-            Powered By
-            <a href="https://easyappointments.org" target="_blank">Easy!Appointments</a>
+            Powered by
+            <a href="https://nolapenses.com.ar" target="_blank" rel="noopener">Nolapenses</a>
 
             <?php if (!empty($legal_notice_url)): ?>
                 <span>|</span>
@@ -28,7 +28,7 @@
         <span class="footer-options d-block w-100 w-md-50 text-center text-md-end">
             <span id="select-language" class="badge bg-secondary d-inline-block my-1 my-md-0 p-1" style="min-width: 100px;">
                 <i class="fas fa-language me-2"></i>
-                <?= ucfirst(config('language')) ?>
+                <?= config('language') === 'spanish' ? 'Español' : ucfirst(config('language')) ?>
             </span>
     
             <?php if ($display_login_button): ?>
