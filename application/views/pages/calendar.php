@@ -82,6 +82,14 @@
             </button>
 
             <?php if (vars('calendar_view') === CALENDAR_VIEW_DEFAULT): ?>
+                <button id="print-calendar" type="button" class="btn btn-light"
+                        data-tippy-content="Imprimir semana o mes"
+                        aria-label="Imprimir semana o mes del calendario">
+                    <i class="fas fa-print" aria-hidden="true"></i>
+                </button>
+            <?php endif; ?>
+
+            <?php if (vars('calendar_view') === CALENDAR_VIEW_DEFAULT): ?>
                 <a class="btn btn-light mb-0" href="<?= site_url('calendar?view=table') ?>"
                    data-tippy-content="<?= lang('table') ?>">
                     <i class="fas fa-table"></i>
@@ -97,6 +105,22 @@
 
         </div>
     </div>
+
+    <header id="calendar-print-heading" class="calendar-print-only" aria-hidden="true">
+        <p class="calendar-print-brand">Nolapenses Turnos</p>
+        <h1 id="calendar-print-title">Agenda</h1>
+        <p id="calendar-print-filter"></p>
+    </header>
+
+    <section id="calendar-print-week-grid" class="calendar-print-only" aria-hidden="true"
+             aria-label="Agenda semanal para imprimir">
+        <!-- Dynamically Generated Content -->
+    </section>
+
+    <section id="calendar-print-list" class="calendar-print-only" aria-hidden="true"
+             aria-label="Agenda mensual para imprimir">
+        <!-- Dynamically Generated Content -->
+    </section>
 
     <div id="calendar">
         <!-- Dynamically Generated Content -->

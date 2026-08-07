@@ -349,60 +349,56 @@ App.Utils.CalendarDefaultView = (function () {
      * @param {number} appointmentId - Appointment ID to delete.
      */
     function handleDeleteAppointment(appointmentId) {
-        App.Utils.Message.show(
-            lang('delete_appointment_title'),
-            lang('notify_users_on_delete_question'),
-            [
-                {
-                    text: lang('cancel'),
-                    click: (event, notifyModal) => notifyModal.hide(),
+        App.Utils.Message.show(lang('delete_appointment_title'), lang('notify_users_on_delete_question'), [
+            {
+                text: lang('cancel'),
+                click: (event, notifyModal) => notifyModal.hide(),
+            },
+            {
+                text: lang('no'),
+                click: (event, notifyModal) => {
+                    notifyModal.hide();
+                    App.Http.Calendar.deleteAppointment(appointmentId, null, false).done(() => {
+                        $reloadAppointments.trigger('click');
+                    });
                 },
-                {
-                    text: lang('no'),
-                    click: (event, notifyModal) => {
-                        notifyModal.hide();
-                        App.Http.Calendar.deleteAppointment(appointmentId, null, false).done(() => {
-                            $reloadAppointments.trigger('click');
-                        });
-                    },
-                },
-                {
-                    text: lang('yes'),
-                    click: (event, notifyModal) => {
-                        notifyModal.hide();
+            },
+            {
+                text: lang('yes'),
+                click: (event, notifyModal) => {
+                    notifyModal.hide();
 
-                        const reasonButtons = [
-                            {
-                                text: lang('cancel'),
-                                click: (event, messageModal) => messageModal.hide(),
+                    const reasonButtons = [
+                        {
+                            text: lang('cancel'),
+                            click: (event, messageModal) => messageModal.hide(),
+                        },
+                        {
+                            text: lang('delete'),
+                            click: (event, messageModal) => {
+                                const reason = $('#cancellation-reason').val();
+                                messageModal.hide();
+                                App.Http.Calendar.deleteAppointment(appointmentId, reason, true).done(() => {
+                                    $reloadAppointments.trigger('click');
+                                });
                             },
-                            {
-                                text: lang('delete'),
-                                click: (event, messageModal) => {
-                                    const reason = $('#cancellation-reason').val();
-                                    messageModal.hide();
-                                    App.Http.Calendar.deleteAppointment(appointmentId, reason, true).done(() => {
-                                        $reloadAppointments.trigger('click');
-                                    });
-                                },
-                            },
-                        ];
+                        },
+                    ];
 
-                        App.Utils.Message.show(
-                            lang('delete_appointment_title'),
-                            lang('write_appointment_removal_reason'),
-                            reasonButtons,
-                        );
+                    App.Utils.Message.show(
+                        lang('delete_appointment_title'),
+                        lang('write_appointment_removal_reason'),
+                        reasonButtons,
+                    );
 
-                        $('<textarea/>', {
-                            class: 'form-control w-100',
-                            id: 'cancellation-reason',
-                            rows: '3',
-                        }).appendTo('#message-modal .modal-body');
-                    },
+                    $('<textarea/>', {
+                        class: 'form-control w-100',
+                        id: 'cancellation-reason',
+                        rows: '3',
+                    }).appendTo('#message-modal .modal-body');
                 },
-            ],
-        );
+            },
+        ]);
     }
 
     // Calendar Event Callbacks
@@ -830,6 +826,8 @@ App.Utils.CalendarDefaultView = (function () {
      * Handle calendar dates change (view render).
      */
     function onDatesSet() {
+        $('#print-calendar').prop('disabled', !['timeGridWeek', 'dayGridMonth'].includes(fullCalendar.view.type));
+
         if (!$selectFilterItem.val()) return;
 
         refreshCalendarAppointments(
@@ -1298,6 +1296,287 @@ App.Utils.CalendarDefaultView = (function () {
     }
 
     /**
+     * Format a date using the active application locale.
+     *
+     * @param {Date} date - Date to format.
+     * @param {Object} options - Intl.DateTimeFormat options.
+     * @returns {string}
+     */
+    function formatPrintDate(date, options) {
+        return new Intl.DateTimeFormat(vars('language_code') || 'es', options).format(date);
+    }
+
+    /**
+     * Format common appointment statuses for the printed Spanish agenda.
+     *
+     * @param {string} status - Stored appointment status.
+     * @returns {string}
+     */
+    function formatPrintStatus(status) {
+        const normalizedStatus = String(status || '')
+            .trim()
+            .toLowerCase();
+        const statusLabels = {
+            booked: 'Reservado',
+            confirmed: 'Confirmado',
+            pending: 'Pendiente',
+            cancelled: 'Cancelado',
+            canceled: 'Cancelado',
+            completed: 'Completado',
+            'no-show': 'Ausente',
+            no_show: 'Ausente',
+        };
+
+        if (!normalizedStatus) {
+            return '';
+        }
+
+        return (
+            statusLabels[normalizedStatus] ||
+            normalizedStatus.replaceAll('_', ' ').replace(/^./, (firstLetter) => firstLetter.toUpperCase())
+        );
+    }
+
+    /**
+     * Return only operational events that are useful on a printed agenda.
+     * Background working-plan events are intentionally excluded.
+     *
+     * @returns {Array}
+     */
+    function getPrintableEvents() {
+        const viewStart = fullCalendar.view.currentStart;
+        const viewEnd = fullCalendar.view.currentEnd;
+
+        return fullCalendar
+            .getEvents()
+            .filter((event) => event.start && event.start >= viewStart && event.start < viewEnd)
+            .map((event) => {
+                const data = event.extendedProps?.data || {};
+                const classNames = event.classNames || [];
+                const appointment = Boolean(data.customer && data.service);
+                const unavailable = isUnavailability(data);
+                const blocked = classNames.includes('fc-blocked-period');
+
+                if (!appointment && !unavailable && !blocked) {
+                    return null;
+                }
+
+                const customerName = appointment
+                    ? [data.customer.first_name, data.customer.last_name].filter(Boolean).join(' ')
+                    : '';
+                const providerName = appointment
+                    ? [data.provider?.first_name, data.provider?.last_name].filter(Boolean).join(' ')
+                    : '';
+
+                return {
+                    start: event.start,
+                    end: event.end,
+                    allDay: event.allDay,
+                    type: appointment ? 'appointment' : 'blocked',
+                    customerName,
+                    providerName,
+                    serviceName: appointment ? data.service.name : 'Horario bloqueado',
+                    status: appointment ? formatPrintStatus(data.status) : '',
+                };
+            })
+            .filter(Boolean)
+            .sort((first, second) => first.start - second.start);
+    }
+
+    /**
+     * Render the current month as a compact, paper-friendly list grouped by date.
+     */
+    function renderMonthPrintList() {
+        const $printList = $('#calendar-print-list').empty();
+        const groupedEvents = new Map();
+
+        getPrintableEvents().forEach((event) => {
+            const dateKey = moment(event.start).format('YYYY-MM-DD');
+
+            if (!groupedEvents.has(dateKey)) {
+                groupedEvents.set(dateKey, []);
+            }
+
+            groupedEvents.get(dateKey).push(event);
+        });
+
+        if (!groupedEvents.size) {
+            $('<p/>', {
+                class: 'calendar-print-empty',
+                text: 'No hay citas para mostrar en este período.',
+            }).appendTo($printList);
+            return;
+        }
+
+        groupedEvents.forEach((events, dateKey) => {
+            const $day = $('<section/>', {class: 'calendar-print-day'}).appendTo($printList);
+
+            $('<h2/>', {
+                text: formatPrintDate(moment(dateKey, 'YYYY-MM-DD').toDate(), {
+                    weekday: 'long',
+                    day: 'numeric',
+                    month: 'long',
+                }),
+            }).appendTo($day);
+
+            const $table = $('<table/>', {class: 'calendar-print-table'}).appendTo($day);
+            const $thead = $('<thead/>').appendTo($table);
+            const $headerRow = $('<tr/>').appendTo($thead);
+
+            ['Horario', 'Paciente', 'Servicio', 'Estado'].forEach((label) => {
+                $('<th/>', {scope: 'col', text: label}).appendTo($headerRow);
+            });
+
+            const $tbody = $('<tbody/>').appendTo($table);
+
+            events.forEach((event) => {
+                const $row = $('<tr/>', {class: `calendar-print-${event.type}`}).appendTo($tbody);
+                const time = event.allDay
+                    ? 'Todo el día'
+                    : `${formatPrintDate(event.start, {hour: '2-digit', minute: '2-digit'})}${
+                          event.end ? `–${formatPrintDate(event.end, {hour: '2-digit', minute: '2-digit'})}` : ''
+                      }`;
+
+                $('<td/>', {text: time}).appendTo($row);
+                $('<td/>', {text: event.customerName || '—'}).appendTo($row);
+                const $serviceCell = $('<td/>', {text: event.serviceName}).appendTo($row);
+
+                if ($selectFilterItem.val() === FILTER_TYPE_ALL && event.providerName) {
+                    $('<small/>', {
+                        class: 'calendar-print-provider',
+                        text: `Profesional: ${event.providerName}`,
+                    }).appendTo($serviceCell);
+                }
+
+                $('<td/>', {text: event.status || '—'}).appendTo($row);
+            });
+        });
+    }
+
+    /**
+     * Render the current week as seven compact day columns.
+     */
+    function renderWeekPrintGrid() {
+        const $weekGrid = $('#calendar-print-week-grid').empty();
+        const groupedEvents = new Map();
+
+        getPrintableEvents().forEach((event) => {
+            const dateKey = moment(event.start).format('YYYY-MM-DD');
+
+            if (!groupedEvents.has(dateKey)) {
+                groupedEvents.set(dateKey, []);
+            }
+
+            groupedEvents.get(dateKey).push(event);
+        });
+
+        const currentDate = moment(fullCalendar.view.currentStart);
+        const endDate = moment(fullCalendar.view.currentEnd);
+
+        while (currentDate.isBefore(endDate)) {
+            const dateKey = currentDate.format('YYYY-MM-DD');
+            const events = groupedEvents.get(dateKey) || [];
+            const $day = $('<section/>', {class: 'calendar-print-week-day'}).appendTo($weekGrid);
+
+            $('<h2/>', {
+                text: formatPrintDate(currentDate.toDate(), {
+                    weekday: 'short',
+                    day: 'numeric',
+                    month: 'numeric',
+                }),
+            }).appendTo($day);
+
+            const $events = $('<div/>', {class: 'calendar-print-week-events'}).appendTo($day);
+
+            if (!events.length) {
+                $('<p/>', {class: 'calendar-print-week-empty', text: 'Sin citas'}).appendTo($events);
+                currentDate.add(1, 'day');
+                continue;
+            }
+
+            events.forEach((event) => {
+                const $event = $('<article/>', {
+                    class: `calendar-print-week-event calendar-print-${event.type}`,
+                }).appendTo($events);
+                const time = event.allDay
+                    ? 'Todo el día'
+                    : `${formatPrintDate(event.start, {hour: '2-digit', minute: '2-digit'})}${
+                          event.end ? `–${formatPrintDate(event.end, {hour: '2-digit', minute: '2-digit'})}` : ''
+                      }`;
+
+                $('<p/>', {class: 'calendar-print-week-time', text: time}).appendTo($event);
+                $('<p/>', {
+                    class: 'calendar-print-week-patient',
+                    text: event.customerName || event.serviceName,
+                }).appendTo($event);
+
+                if (event.customerName) {
+                    $('<p/>', {class: 'calendar-print-week-service', text: event.serviceName}).appendTo($event);
+                }
+
+                if ($selectFilterItem.val() === FILTER_TYPE_ALL && event.providerName) {
+                    $('<p/>', {
+                        class: 'calendar-print-provider',
+                        text: `Profesional: ${event.providerName}`,
+                    }).appendTo($event);
+                }
+
+                if (event.status) {
+                    $('<p/>', {class: 'calendar-print-week-status', text: event.status}).appendTo($event);
+                }
+            });
+
+            currentDate.add(1, 'day');
+        }
+    }
+
+    /**
+     * Print the visible week as a calendar grid or the visible month as a grouped list.
+     */
+    function printCurrentView() {
+        if (!fullCalendar || !['timeGridWeek', 'dayGridMonth'].includes(fullCalendar.view.type)) {
+            return;
+        }
+
+        const isMonth = fullCalendar.view.type === 'dayGridMonth';
+        const periodStart = fullCalendar.view.currentStart;
+        const periodEnd = moment(fullCalendar.view.currentEnd).subtract(1, 'day').toDate();
+        const periodLabel = `${formatPrintDate(periodStart, {
+            day: 'numeric',
+            month: 'long',
+            year: 'numeric',
+        })} — ${formatPrintDate(periodEnd, {day: 'numeric', month: 'long', year: 'numeric'})}`;
+        const filterLabel = $selectFilterItem.find(':selected').text().trim() || 'Todos los profesionales';
+
+        $('#calendar-print-title').text(`${isMonth ? 'Agenda mensual' : 'Agenda semanal'} · ${periodLabel}`);
+        $('#calendar-print-filter').text(filterLabel);
+
+        if (isMonth) {
+            renderMonthPrintList();
+        } else {
+            renderWeekPrintGrid();
+        }
+
+        const $printOnly = $('.calendar-print-only');
+        const bodyClass = isMonth ? 'calendar-print-month' : 'calendar-print-week';
+
+        $printOnly.attr('aria-hidden', 'false');
+        document.body.classList.add('calendar-printing', bodyClass);
+
+        const cleanup = () => {
+            document.body.classList.remove('calendar-printing', 'calendar-print-week', 'calendar-print-month');
+            $printOnly.attr('aria-hidden', 'true');
+            window.removeEventListener('afterprint', cleanup);
+        };
+
+        window.addEventListener('afterprint', cleanup);
+        window.print();
+
+        // Some embedded browsers do not emit afterprint.
+        window.setTimeout(cleanup, 60000);
+    }
+
+    /**
      * Initialize the calendar page.
      */
     function initialize() {
@@ -1404,6 +1683,7 @@ App.Utils.CalendarDefaultView = (function () {
 
     return {
         initialize,
+        printCurrentView,
         FILTER_TYPE_ALL,
         FILTER_TYPE_PROVIDER,
         FILTER_TYPE_SERVICE,

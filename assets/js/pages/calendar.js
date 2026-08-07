@@ -25,6 +25,10 @@ App.Pages.Calendar = (function () {
     function addEventListeners() {
         const $calendarPage = $('#calendar-page');
 
+        $calendarPage.on('click', '#print-calendar', () => {
+            App.Utils.CalendarDefaultView.printCurrentView();
+        });
+
         $calendarPage.on('click', '#toggle-fullscreen', (event) => {
             const $toggleFullscreen = $(event.target);
             const element = document.documentElement;
@@ -94,12 +98,7 @@ App.Pages.Calendar = (function () {
                     $('#select-filter-item').trigger('change'); // Update the calendar.
                 };
 
-                App.Http.Calendar.saveWorkingPlanException(
-                    workingPlanException,
-                    providerId,
-                    successCallback,
-                    null,
-                );
+                App.Http.Calendar.saveWorkingPlanException(workingPlanException, providerId, successCallback, null);
             });
         });
     }
