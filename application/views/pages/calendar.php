@@ -112,7 +112,7 @@
         <p id="calendar-print-filter"></p>
     </header>
 
-    <section id="calendar-print-week-grid" class="calendar-print-only" aria-hidden="true"
+    <section id="calendar-print-week-list" class="calendar-print-only" aria-hidden="true"
              aria-label="Agenda semanal para imprimir">
         <!-- Dynamically Generated Content -->
     </section>

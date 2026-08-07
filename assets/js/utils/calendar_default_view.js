@@ -1307,6 +1307,22 @@ App.Utils.CalendarDefaultView = (function () {
     }
 
     /**
+     * Format an appointment start time for the compact printed agenda.
+     *
+     * @param {Date} date - Time to format.
+     * @returns {string}
+     */
+    function formatPrintTime(date) {
+        const formattedTime = formatPrintDate(date, {
+            hour: '2-digit',
+            minute: '2-digit',
+            hour12: false,
+        });
+
+        return formattedTime.endsWith(':00') ? `${formattedTime.slice(0, -3)} hs` : `${formattedTime} hs`;
+    }
+
+    /**
      * Format common appointment statuses for the printed Spanish agenda.
      *
      * @param {string} status - Stored appointment status.
@@ -1375,6 +1391,8 @@ App.Utils.CalendarDefaultView = (function () {
                     type: appointment ? 'appointment' : 'blocked',
                     customerName,
                     providerName,
+                    coverage: appointment ? String(data.customer.custom_field_1 || '').trim() || 'Particular' : '',
+                    notes: appointment ? String(data.notes || '').trim() : '',
                     serviceName: appointment ? data.service.name : 'Horario bloqueado',
                     status: appointment ? formatPrintStatus(data.status) : '',
                 };
@@ -1441,6 +1459,20 @@ App.Utils.CalendarDefaultView = (function () {
                 $('<td/>', {text: event.customerName || '—'}).appendTo($row);
                 const $serviceCell = $('<td/>', {text: event.serviceName}).appendTo($row);
 
+                if (event.coverage) {
+                    $('<small/>', {
+                        class: 'calendar-print-detail',
+                        text: `Cobertura: ${event.coverage}`,
+                    }).appendTo($serviceCell);
+                }
+
+                if (event.notes) {
+                    $('<small/>', {
+                        class: 'calendar-print-detail',
+                        text: `Notas: ${event.notes}`,
+                    }).appendTo($serviceCell);
+                }
+
                 if ($selectFilterItem.val() === FILTER_TYPE_ALL && event.providerName) {
                     $('<small/>', {
                         class: 'calendar-print-provider',
@@ -1454,10 +1486,10 @@ App.Utils.CalendarDefaultView = (function () {
     }
 
     /**
-     * Render the current week as seven compact day columns.
+     * Render the current week as a compact vertical list grouped by date.
      */
-    function renderWeekPrintGrid() {
-        const $weekGrid = $('#calendar-print-week-grid').empty();
+    function renderWeekPrintList() {
+        const $weekList = $('#calendar-print-week-list').empty();
         const groupedEvents = new Map();
 
         getPrintableEvents().forEach((event) => {
@@ -1470,68 +1502,55 @@ App.Utils.CalendarDefaultView = (function () {
             groupedEvents.get(dateKey).push(event);
         });
 
-        const currentDate = moment(fullCalendar.view.currentStart);
-        const endDate = moment(fullCalendar.view.currentEnd);
+        if (!groupedEvents.size) {
+            $('<p/>', {
+                class: 'calendar-print-empty',
+                text: 'No hay citas para mostrar en esta semana.',
+            }).appendTo($weekList);
+            return;
+        }
 
-        while (currentDate.isBefore(endDate)) {
-            const dateKey = currentDate.format('YYYY-MM-DD');
-            const events = groupedEvents.get(dateKey) || [];
-            const $day = $('<section/>', {class: 'calendar-print-week-day'}).appendTo($weekGrid);
+        groupedEvents.forEach((events, dateKey) => {
+            const date = moment(dateKey, 'YYYY-MM-DD');
+            const weekday = formatPrintDate(date.toDate(), {weekday: 'long'});
+            const $day = $('<section/>', {class: 'calendar-print-week-day'}).appendTo($weekList);
 
             $('<h2/>', {
-                text: formatPrintDate(currentDate.toDate(), {
-                    weekday: 'short',
-                    day: 'numeric',
-                    month: 'numeric',
-                }),
+                text: `${weekday} ${date.format('DD/MM/YYYY')}`,
             }).appendTo($day);
 
             const $events = $('<div/>', {class: 'calendar-print-week-events'}).appendTo($day);
-
-            if (!events.length) {
-                $('<p/>', {class: 'calendar-print-week-empty', text: 'Sin citas'}).appendTo($events);
-                currentDate.add(1, 'day');
-                continue;
-            }
 
             events.forEach((event) => {
                 const $event = $('<article/>', {
                     class: `calendar-print-week-event calendar-print-${event.type}`,
                 }).appendTo($events);
-                const time = event.allDay
-                    ? 'Todo el día'
-                    : `${formatPrintDate(event.start, {hour: '2-digit', minute: '2-digit'})}${
-                          event.end ? `–${formatPrintDate(event.end, {hour: '2-digit', minute: '2-digit'})}` : ''
-                      }`;
+                const time = event.allDay ? 'Todo el día' : formatPrintTime(event.start);
+                const summary = event.customerName
+                    ? `${time} — ${event.customerName} — ${event.coverage} — ${event.serviceName}`
+                    : `${time} — ${event.serviceName}`;
 
-                $('<p/>', {class: 'calendar-print-week-time', text: time}).appendTo($event);
-                $('<p/>', {
-                    class: 'calendar-print-week-patient',
-                    text: event.customerName || event.serviceName,
-                }).appendTo($event);
-
-                if (event.customerName) {
-                    $('<p/>', {class: 'calendar-print-week-service', text: event.serviceName}).appendTo($event);
-                }
+                $('<p/>', {class: 'calendar-print-week-summary', text: summary}).appendTo($event);
 
                 if ($selectFilterItem.val() === FILTER_TYPE_ALL && event.providerName) {
                     $('<p/>', {
-                        class: 'calendar-print-provider',
+                        class: 'calendar-print-detail',
                         text: `Profesional: ${event.providerName}`,
                     }).appendTo($event);
                 }
 
-                if (event.status) {
-                    $('<p/>', {class: 'calendar-print-week-status', text: event.status}).appendTo($event);
+                if (event.notes) {
+                    $('<p/>', {
+                        class: 'calendar-print-week-notes',
+                        text: `Notas: ${event.notes}`,
+                    }).appendTo($event);
                 }
             });
-
-            currentDate.add(1, 'day');
-        }
+        });
     }
 
     /**
-     * Print the visible week as a calendar grid or the visible month as a grouped list.
+     * Print the visible week as a vertical list or the visible month as a grouped table.
      */
     function printCurrentView() {
         if (!fullCalendar || !['timeGridWeek', 'dayGridMonth'].includes(fullCalendar.view.type)) {
@@ -1554,7 +1573,7 @@ App.Utils.CalendarDefaultView = (function () {
         if (isMonth) {
             renderMonthPrintList();
         } else {
-            renderWeekPrintGrid();
+            renderWeekPrintList();
         }
 
         const $printOnly = $('.calendar-print-only');
