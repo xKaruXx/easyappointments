@@ -101,7 +101,7 @@ def load_env_file(path: Path) -> dict[str, str]:
 def n8n_psql(sql: str) -> str:
     cp = run([
         "docker", "exec", "-i", N8N_PG_CONTAINER,
-        "psql", "-U", N8N_DB_USER, "-d", N8N_DB_NAME, "-t", "-A", "-F", "\t", "-v", "ON_ERROR_STOP=1", "-c", sql,
+        "psql", "-q", "-U", N8N_DB_USER, "-d", N8N_DB_NAME, "-t", "-A", "-F", "\t", "-v", "ON_ERROR_STOP=1", "-c", sql,
     ])
     return cp.stdout
 
@@ -111,7 +111,11 @@ def ea_mysql(sql: str) -> str:
         "DB=${MYSQL_DATABASE:-easyappointments}; "
         "USER=${MYSQL_USER:-root}; "
         "PASS=${MYSQL_PASSWORD:-$MYSQL_ROOT_PASSWORD}; "
-        "mysql --default-character-set=utf8mb4 -u\"$USER\" -p\"$PASS\" --batch --raw --skip-column-names \"$DB\""
+        "CFG=$(mktemp); chmod 600 \"$CFG\"; "
+        "trap 'rm -f \"$CFG\"' EXIT; "
+        "printf '[client]\\nuser=%s\\npassword=%s\\n' \"$USER\" \"$PASS\" > \"$CFG\"; "
+        "mysql --defaults-extra-file=\"$CFG\" --default-character-set=utf8mb4 "
+        "--batch --raw --skip-column-names \"$DB\""
     )
     cp = run(["docker", "compose", "exec", "-T", "mysql", "sh", "-lc", shell], cwd=EA_DIR, input_text=sql)
     return cp.stdout
@@ -134,7 +138,9 @@ def run_sync(dry_run: bool = False) -> int:
         record_run("ea_google_sync", "dry_run", {"command": "reconcile + php index.php console sync"})
         return 0
     cleanup_expired_portal_tokens()
+    stale_claims = recover_stale_reminder_claims()
     reconciliation = reconcile_confirmation_states()
+    reconciliation["stale_claims_marked_uncertain"] = stale_claims
     cp = run(["docker", "compose", "exec", "-T", "php-fpm", "php", "index.php", "console", "sync"], cwd=EA_DIR, check=False)
     status = "ok" if cp.returncode == 0 else "error"
     details = {"returncode": cp.returncode, "stdout_tail": cp.stdout[-1000:], "confirmation_reconciliation": reconciliation}
@@ -177,10 +183,11 @@ def send_whatsapp(to: str, text: str, *, dry_run: bool = False) -> tuple[bool, s
                 return 200 <= r.status < 300, msg_id
         except urllib.error.HTTPError as exc:
             body = exc.read().decode(errors="replace")[:500]
-            safe_to_retry = exc.code == 429 or 500 <= exc.code < 600
-            if safe_to_retry and attempt < SEND_MAX_ATTEMPTS:
+            if exc.code == 429 and attempt < SEND_MAX_ATTEMPTS:
                 time.sleep(min(attempt, 2))
                 continue
+            if 500 <= exc.code < 600:
+                return False, f"uncertain:http_{exc.code}"
             return False, f"http_{exc.code}:{body}"
         except Exception as exc:
             # A timeout/connection loss can occur after remote acceptance. Never retry it
@@ -200,7 +207,7 @@ def safe_preaccept_failure(error: str) -> bool:
     if value in {"missing_patient_phone", "missing_destination", "portal_token_failed"}:
         return True
     match = re.match(r"http_(\d+):", value)
-    return bool(match and (int(match.group(1)) == 429 or int(match.group(1)) >= 500))
+    return bool(match and int(match.group(1)) == 429)
 
 
 def normalize_receipt_status(raw_status: str) -> str | None:
@@ -442,6 +449,7 @@ def create_appointment_portal_url(appt: dict, *, dry_run: bool = False) -> str:
     expected_start = str(appt["start"]).replace("'", "''")
     # A retry gets a fresh URL; old unconfirmed URLs for the exact occurrence are revoked.
     ea_mysql(f"""
+START TRANSACTION;
 UPDATE ea_appointment_access_tokens
 SET revoked_at=COALESCE(revoked_at,NOW()), updated_at=NOW()
 WHERE appointment_id={appointment_id} AND expected_start='{expected_start}'
@@ -449,6 +457,7 @@ WHERE appointment_id={appointment_id} AND expected_start='{expected_start}'
 INSERT INTO ea_appointment_access_tokens
 (token_hash,appointment_id,customer_id,expected_start,expires_at,created_at,updated_at)
 VALUES ('{token_hash}',{appointment_id},{customer_id},'{expected_start}','{expected_start}',NOW(),NOW());
+COMMIT;
 """)
     return f"{APPOINTMENT_PORTAL_BASE_URL}/{token}"
 
@@ -584,6 +593,51 @@ def missing_phone_alert_text(day: dt.date, rows: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def claim_reminder(appt: dict, target_date: dt.date) -> bool:
+    """Claim one appointment occurrence before any external send."""
+    appointment_id = int(appt["appointment_id"])
+    start = str(appt["start"]).replace("'", "''")
+    updated = n8n_psql(
+        "UPDATE ana_appointment_reminders SET delivery_status='claimed', retryable=false, "
+        "last_error=NULL, updated_at=now() "
+        f"WHERE appointment_id={appointment_id} AND appointment_start='{start}' "
+        f"AND reminder_type='{REMINDER_TYPE}' AND delivery_status='failed' AND retryable=true "
+        f"AND send_attempts < {SEND_MAX_ATTEMPTS} RETURNING id;"
+    )
+    if updated.strip():
+        return True
+
+    phone = str(appt.get("patient_phone") or "").replace("'", "''")
+    patient_name = str(appt.get("patient_name") or "").replace("'", "''")
+    end = str(appt.get("end") or "").replace("'", "''")
+    service = str(appt.get("service") or "").replace("'", "''")
+    deadline = response_deadline_for(target_date).strftime("%Y-%m-%d %H:%M:%S%z")
+    inserted = n8n_psql(f"""
+INSERT INTO ana_appointment_reminders
+(appointment_id, reminder_type, patient_phone, patient_name, appointment_start, appointment_end,
+ service_name, status, target_appointment_date, response_deadline, delivery_status,
+ send_attempts, retryable, created_at, updated_at)
+VALUES ({appointment_id}, '{REMINDER_TYPE}', '{phone}', '{patient_name}', '{start}', '{end}',
+ '{service}', 'pending', '{target_date.isoformat()}', '{deadline}', 'claimed', 0, false, now(), now())
+ON CONFLICT (appointment_id, appointment_start, reminder_type) DO NOTHING
+RETURNING id;
+""")
+    return bool(inserted.strip())
+
+
+def recover_stale_reminder_claims() -> int:
+    """Fail closed after a crash: ambiguous claims are never auto-resent."""
+    rows = n8n_psql("""
+UPDATE ana_appointment_reminders
+SET delivery_status='uncertain', retryable=false,
+    last_error='stale_claim_no_automatic_retry', updated_at=now()
+WHERE reminder_type='day_before_confirmation' AND delivery_status='claimed'
+  AND updated_at < now() - interval '15 minutes'
+RETURNING id;
+""")
+    return len(rows.splitlines())
+
+
 def upsert_reminder(appt: dict, *, sent: bool, msg_id: str = "", error: str = "") -> None:
     patient_name = appt["patient_name"].replace("'", "''")
     service = appt["service"].replace("'", "''")
@@ -640,6 +694,7 @@ def send_reminders(dry_run: bool = False) -> int:
         log(f"reminders skipped {details}")
         return 0
     appts = fetch_appointments_for_date(target_date)
+    stale_claims = 0 if dry_run else recover_stale_reminder_claims()
     sent_count = 0
     skipped = 0
     blocked = 0
@@ -673,6 +728,9 @@ def send_reminders(dry_run: bool = False) -> int:
             appt = live
             if not appt["patient_phone"] or blocked_contact(appt["patient_phone"]):
                 blocked += 1
+                continue
+            if not claim_reminder(appt, target_date):
+                skipped += 1
                 continue
         start_dt = dt.datetime.strptime(appt["start"], "%Y-%m-%d %H:%M:%S")
         try:
@@ -719,6 +777,7 @@ def send_reminders(dry_run: bool = False) -> int:
         "missing_phone": sum(not row["patient_phone"] for row in appts),
         "admin_missing_phone_alert_sent": admin_missing_phone_alert_sent,
         "missing_phone_alert_failed": missing_phone_alert_failed,
+        "stale_claims_marked_uncertain": stale_claims,
         "dry_run": dry_run,
     }
     status = "ok" if failed == 0 and missing_phone_alert_failed == 0 else "partial"

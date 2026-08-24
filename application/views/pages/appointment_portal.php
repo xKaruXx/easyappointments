@@ -104,8 +104,8 @@ $months = [1=>'enero','febrero','marzo','abril','mayo','junio','julio','agosto',
                         <option value="<?= e($option) ?>"><?= e($option) ?></option>
                     <?php endforeach; ?>
                 </select>
-                <div id="other-wrap" hidden>
-                    <label for="coverage-other">Nombre de la cobertura</label>
+                <div id="other-wrap">
+                    <label for="coverage-other">Si elegiste “Otra”, indicá cuál <span class="small">(opcional para las demás opciones)</span></label>
                     <input id="coverage-other" name="coverage_other" maxlength="80">
                 </div>
             <?php endif; ?>
@@ -134,10 +134,5 @@ $months = [1=>'enero','febrero','marzo','abril','mayo','junio','julio','agosto',
     </section>
 <?php endif; ?>
 </main>
-<script>
-const coverage=document.getElementById('coverage');
-const other=document.getElementById('other-wrap');
-if(coverage&&other){const sync=()=>{other.hidden=coverage.value!=='Otra'};coverage.addEventListener('change',sync);sync();}
-</script>
 </body>
 </html>

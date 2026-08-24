@@ -1,4 +1,5 @@
 import importlib.util
+import io
 import pathlib
 import sys
 import unittest
@@ -122,11 +123,57 @@ class AnaCalendarOpsTests(unittest.TestCase):
         self.assertNotRegex(text.lower(), r"api|http|sql|n8n|evolution|traceback")
 
     def test_safe_retry_classification_excludes_ambiguous_failures(self):
-        self.assertTrue(ops.safe_preaccept_failure("http_503:unavailable"))
         self.assertTrue(ops.safe_preaccept_failure("http_429:limited"))
+        self.assertFalse(ops.safe_preaccept_failure("http_503:unavailable"))
         self.assertTrue(ops.safe_preaccept_failure("portal_token_failed"))
         self.assertFalse(ops.safe_preaccept_failure("uncertain:TimeoutError"))
         self.assertFalse(ops.safe_preaccept_failure("http_400:bad request"))
+
+    def test_http_5xx_is_uncertain_and_never_retried(self):
+        error = ops.urllib.error.HTTPError(
+            "https://example.invalid", 503, "unavailable", {}, io.BytesIO(b"unavailable")
+        )
+        with (
+            patch.object(ops, "get_evolution_key", return_value="test-key"),
+            patch.object(ops.urllib.request, "urlopen", side_effect=error) as request,
+            patch.object(ops.time, "sleep") as sleep,
+        ):
+            ok, result = ops.send_whatsapp("5492665000000", "Prueba")
+        self.assertFalse(ok)
+        self.assertEqual(result, "uncertain:http_503")
+        self.assertEqual(request.call_count, 1)
+        sleep.assert_not_called()
+
+    def test_mysql_password_is_not_exposed_in_client_argv(self):
+        completed = Mock(stdout="ok")
+        with patch.object(ops, "run", return_value=completed) as runner:
+            self.assertEqual(ops.ea_mysql("SELECT 1;"), "ok")
+        shell = runner.call_args.args[0][-1]
+        self.assertIn("--defaults-extra-file", shell)
+        self.assertNotIn('-p"$PASS"', shell)
+        self.assertIn("chmod 600", shell)
+
+    def test_durable_claim_is_created_before_external_send(self):
+        with patch.object(ops, "n8n_psql", side_effect=["", "17"]) as pg:
+            claimed = ops.claim_reminder(appointment(), dt.date(2026, 8, 12))
+        self.assertTrue(claimed)
+        self.assertIn("delivery_status='claimed'", pg.call_args_list[0].args[0])
+        self.assertIn("'claimed'", pg.call_args_list[1].args[0])
+        self.assertIn("ON CONFLICT", pg.call_args_list[1].args[0])
+
+    def test_existing_claim_prevents_duplicate_send(self):
+        with patch.object(ops, "n8n_psql", side_effect=["", ""]) as pg:
+            claimed = ops.claim_reminder(appointment(), dt.date(2026, 8, 12))
+        self.assertFalse(claimed)
+        self.assertEqual(pg.call_count, 2)
+
+    def test_stale_claim_becomes_uncertain_without_retry(self):
+        with patch.object(ops, "n8n_psql", return_value="1\n2") as pg:
+            self.assertEqual(ops.recover_stale_reminder_claims(), 2)
+        statement = pg.call_args.args[0]
+        self.assertIn("delivery_status='uncertain'", statement)
+        self.assertIn("retryable=false", statement)
+        self.assertIn("15 minutes", statement)
 
     def test_portal_token_plaintext_is_not_persisted(self):
         token = "A" * 43
@@ -139,6 +186,8 @@ class AnaCalendarOpsTests(unittest.TestCase):
         self.assertTrue(url.endswith("/" + token))
         self.assertNotIn(token, statement)
         self.assertIn(ops.hashlib.sha256(token.encode()).hexdigest(), statement)
+        self.assertIn("START TRANSACTION", statement)
+        self.assertIn("COMMIT", statement)
         self.assertIn("appointment_id=999001", statement)
         self.assertIn("999002", statement)
 
@@ -159,10 +208,12 @@ class AnaCalendarOpsTests(unittest.TestCase):
             patch.object(ops, "run_sync", return_value=0),
             patch.object(ops, "fetch_appointments_for_date", return_value=[live]),
             patch.object(ops, "reminder_target_date", return_value=dt.date(2026, 8, 12)),
+            patch.object(ops, "recover_stale_reminder_claims", return_value=0),
             patch.object(ops, "reminder_exists", return_value=False),
             patch.object(ops, "reminder_retry_allowed", return_value=True),
             patch.object(ops, "blocked_contact", return_value=False),
             patch.object(ops, "revalidate_appointment", return_value=live),
+            patch.object(ops, "claim_reminder", return_value=True) as claim,
             patch.object(ops, "create_appointment_portal_url", return_value="https://calendario.nolapenses.com.ar/turno/test-token"),
             patch.object(ops, "send_whatsapp", return_value=(True, "message-id")) as send,
             patch.object(ops, "upsert_reminder"),
@@ -171,6 +222,7 @@ class AnaCalendarOpsTests(unittest.TestCase):
         ):
             self.assertEqual(ops.send_reminders(dry_run=False), 0)
         text = send.call_args.args[1]
+        claim.assert_called_once_with(live, dt.date(2026, 8, 12))
         self.assertIn("https://calendario.nolapenses.com.ar/turno/test-token", text)
         self.assertIn("CONFIRMO", text)
 
@@ -201,6 +253,7 @@ class AnaCalendarOpsTests(unittest.TestCase):
             patch.object(ops, "run_sync", return_value=0),
             patch.object(ops, "fetch_appointments_for_date", return_value=[appointment()]),
             patch.object(ops, "reminder_target_date", return_value=dt.date(2026, 8, 12)),
+            patch.object(ops, "recover_stale_reminder_claims", return_value=0),
             patch.object(ops, "reminder_exists", return_value=False),
             patch.object(ops, "reminder_retry_allowed", return_value=True),
             patch.object(ops, "blocked_contact", return_value=False),
@@ -268,6 +321,7 @@ class AnaCalendarOpsTests(unittest.TestCase):
             patch.object(ops, "run_sync", return_value=0),
             patch.object(ops, "fetch_appointments_for_date", return_value=[appointment()]),
             patch.object(ops, "reminder_target_date", return_value=dt.date(2026, 8, 12)),
+            patch.object(ops, "recover_stale_reminder_claims", return_value=0),
             patch.object(ops, "reminder_exists", return_value=False),
             patch.object(ops, "reminder_retry_allowed", return_value=True),
             patch.object(ops, "blocked_contact", return_value=True),
@@ -289,6 +343,7 @@ class AnaCalendarOpsTests(unittest.TestCase):
             patch.object(ops, "run_sync", return_value=0),
             patch.object(ops, "fetch_appointments_for_date", return_value=[appointment()]),
             patch.object(ops, "reminder_target_date", return_value=dt.date(2026, 8, 12)),
+            patch.object(ops, "recover_stale_reminder_claims", return_value=0),
             patch.object(ops, "reminder_exists", return_value=False),
             patch.object(ops, "reminder_retry_allowed", return_value=True),
             patch.object(ops, "blocked_contact", return_value=False),
@@ -310,6 +365,7 @@ class AnaCalendarOpsTests(unittest.TestCase):
             patch.object(ops, "run_sync", return_value=0),
             patch.object(ops, "fetch_appointments_for_date", return_value=[missing]),
             patch.object(ops, "reminder_target_date", return_value=dt.date(2026, 8, 24)),
+            patch.object(ops, "recover_stale_reminder_claims", return_value=0),
             patch.object(ops, "reminder_exists", return_value=False),
             patch.object(ops, "reminder_retry_allowed", return_value=True),
             patch.object(ops, "missing_phone_admin_alert_sent", return_value=False),

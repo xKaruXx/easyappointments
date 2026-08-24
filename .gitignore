@@ -1,4 +1,7 @@
 /*.zip
+/.env
+/.env.*
+!/.env.example
 /.idea/
 /.tmp-package/
 /build/
