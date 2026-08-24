@@ -57,6 +57,10 @@ $route['default_controller'] = 'nolapenses_calendars';
 $route['anamaldonado'] = 'booking/client/anamaldonado';
 $route['booking'] = 'booking';
 
+// Token-scoped appointment portal. GET is read-only; POST performs constrained actions.
+$route['turno/(:any)']['get'] = 'appointment_portal/index/$1';
+$route['turno/(:any)']['post'] = 'appointment_portal/update/$1';
+
 $route['404_override'] = '';
 
 $route['translate_uri_dashes'] = false;
