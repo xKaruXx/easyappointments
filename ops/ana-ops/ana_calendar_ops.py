@@ -54,6 +54,7 @@ APPOINTMENT_PORTAL_BASE_URL = os.environ.get(
     "ANA_APPOINTMENT_PORTAL_BASE_URL",
     "https://calendario.nolapenses.com.ar/turno",
 ).rstrip("/")
+APPOINTMENT_PORTAL_RETENTION_DAYS = max(30, min(730, int(os.environ.get("ANA_APPOINTMENT_PORTAL_RETENTION_DAYS", "180"))))
 
 REMINDER_TEXT = """Estimado paciente, te recuerdo tu turno {cuando} a las {hora} hs.
 Podés confirmar tu asistencia desde este enlace seguro:
@@ -132,6 +133,7 @@ def run_sync(dry_run: bool = False) -> int:
         log("DRY-RUN sync: would reconcile confirmations and run php index.php console sync")
         record_run("ea_google_sync", "dry_run", {"command": "reconcile + php index.php console sync"})
         return 0
+    cleanup_expired_portal_tokens()
     reconciliation = reconcile_confirmation_states()
     cp = run(["docker", "compose", "exec", "-T", "php-fpm", "php", "index.php", "console", "sync"], cwd=EA_DIR, check=False)
     status = "ok" if cp.returncode == 0 else "error"
@@ -451,6 +453,16 @@ VALUES ('{token_hash}',{appointment_id},{customer_id},'{expected_start}','{expec
     return f"{APPOINTMENT_PORTAL_BASE_URL}/{token}"
 
 
+def cleanup_expired_portal_tokens() -> None:
+    """Apply bounded privacy retention; audit rows cascade with their token."""
+    days = int(APPOINTMENT_PORTAL_RETENTION_DAYS)
+    ea_mysql(
+        "DELETE FROM ea_appointment_access_tokens "
+        f"WHERE created_at < DATE_SUB(NOW(), INTERVAL {days} DAY) "
+        "AND (expires_at < NOW() OR revoked_at IS NOT NULL);"
+    )
+
+
 def reconcile_confirmation_states() -> dict[str, int]:
     """Converge web/WhatsApp confirmation ledgers using exact appointment occurrence keys."""
     counters = {"portal_confirmed": 0, "portal_rebooking": 0, "whatsapp_confirmed": 0}
@@ -475,7 +487,9 @@ WHERE revoked_at IS NULL AND (confirmed_at IS NOT NULL OR rebooking_requested_at
                 "UPDATE ana_appointment_reminders SET status='reschedule_requested', "
                 "response_text='Reprogramación solicitada desde enlace seguro', response_at=now(), updated_at=now() "
                 f"WHERE appointment_id={appointment_id} AND appointment_start='{expected_start}' "
-                "AND status IN ('pending','confirmed','reschedule_requested','cancel_requested') RETURNING 1;"
+                "AND status IN ('pending','confirmed','reschedule_requested','cancel_requested') "
+                "AND (status <> 'reschedule_requested' OR response_text IS DISTINCT FROM "
+                "'Reprogramación solicitada desde enlace seguro') RETURNING 1;"
             )
             counters["portal_rebooking"] += len(changed.splitlines())
         elif confirmed_at:
@@ -483,7 +497,9 @@ WHERE revoked_at IS NULL AND (confirmed_at IS NOT NULL OR rebooking_requested_at
                 "UPDATE ana_appointment_reminders SET status='confirmed', response_text='Confirmado desde enlace seguro', "
                 "response_at=COALESCE(response_at,now()), updated_at=now() "
                 f"WHERE appointment_id={appointment_id} AND appointment_start='{expected_start}' "
-                "AND status IN ('pending','confirmed','reschedule_requested','cancel_requested') RETURNING 1;"
+                "AND status IN ('pending','confirmed','reschedule_requested','cancel_requested') "
+                "AND (status <> 'confirmed' OR response_text IS DISTINCT FROM "
+                "'Confirmado desde enlace seguro') RETURNING 1;"
             )
             counters["portal_confirmed"] += len(changed.splitlines())
 
@@ -715,22 +731,23 @@ def pending_no_response_rows() -> list[dict]:
     reconcile_confirmation_states()
     sql = """
 SELECT id, appointment_id, patient_phone, COALESCE(patient_name,''), appointment_start::text,
-       COALESCE(service_name,''), delivery_status
+       COALESCE(service_name,''), delivery_status, status
 FROM ana_appointment_reminders
 WHERE reminder_type='day_before_confirmation'
-  AND status='pending'
-  AND delivery_status IN ('delivered','read')
-  AND response_deadline <= now()
   AND appointment_start > (now() AT TIME ZONE 'America/Argentina/Buenos_Aires')
   AND ana_alert_sent_at IS NULL
-ORDER BY response_deadline, appointment_start;
+  AND (
+    (status='pending' AND delivery_status IN ('delivered','read') AND response_deadline <= now())
+    OR status='reschedule_requested'
+  )
+ORDER BY response_deadline NULLS FIRST, appointment_start;
 """
     rows = []
     for line in n8n_psql(sql).splitlines():
         cols = line.split("\t")
-        if len(cols) < 7:
+        if len(cols) < 8:
             continue
-        rows.append({"id": int(cols[0]), "appointment_id": int(cols[1]), "phone": cols[2], "name": cols[3], "start": cols[4], "service": cols[5], "delivery_status": cols[6]})
+        rows.append({"id": int(cols[0]), "appointment_id": int(cols[1]), "phone": cols[2], "name": cols[3], "start": cols[4], "service": cols[5], "delivery_status": cols[6], "status": cols[7], "kind": "rebooking" if cols[7] == "reschedule_requested" else "no_response"})
     return rows
 
 
@@ -834,11 +851,23 @@ def alert_no_response(dry_run: bool = False) -> int:
         record_run("ana_no_response_alert", "ok", {"pending": 0, "dry_run": dry_run})
         log("no pending no-response alerts")
         return 0
-    lines = ["Ana, estos pacientes todavía no confirmaron sus próximos turnos:", ""]
-    for r in rows:
-        when = dt.datetime.strptime(r["start"][:19], "%Y-%m-%d %H:%M:%S").strftime("%d/%m a las %H:%M")
-        lines.append(f"• {when} — {r['name'] or 'Paciente'} ({r['service'] or 'turno'})")
-    lines += ["", "Conviene revisarlos por si querés liberar o reacomodar esos horarios."]
+    no_response = [r for r in rows if r.get("kind", "no_response") == "no_response"]
+    rebooking = [r for r in rows if r.get("kind") == "rebooking"]
+    lines = []
+    if rebooking:
+        lines += ["Ana, estos pacientes solicitaron reprogramar su turno desde el enlace:", ""]
+        for r in rebooking:
+            when = dt.datetime.strptime(r["start"][:19], "%Y-%m-%d %H:%M:%S").strftime("%d/%m a las %H:%M")
+            lines.append(f"• {when} — {r['name'] or 'Paciente'} ({r['service'] or 'turno'})")
+        lines += ["", "Los turnos siguen reservados; no se canceló ni liberó ningún horario."]
+    if no_response:
+        if lines:
+            lines += [""]
+        lines += ["Estos pacientes todavía no confirmaron sus próximos turnos:", ""]
+        for r in no_response:
+            when = dt.datetime.strptime(r["start"][:19], "%Y-%m-%d %H:%M:%S").strftime("%d/%m a las %H:%M")
+            lines.append(f"• {when} — {r['name'] or 'Paciente'} ({r['service'] or 'turno'})")
+        lines += ["", "Conviene revisarlos por si querés liberar o reacomodar esos horarios."]
     ok, msg_id = send_whatsapp(alert_destination(), "\n".join(lines), dry_run=dry_run)
     if ok:
         if not dry_run:

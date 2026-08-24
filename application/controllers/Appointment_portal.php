@@ -8,6 +8,8 @@
  */
 class Appointment_portal extends EA_Controller
 {
+    private ?int $appointment_to_sync = null;
+
     private const ACTIVE_STATUSES = ['booked', 'confirmed'];
     private const COVERAGE_OPTIONS = [
         'Particular', 'OSDE', 'Sancor', 'Swiss Medical', 'Federada Salud',
@@ -59,6 +61,8 @@ class Appointment_portal extends EA_Controller
                 throw new RuntimeException('The appointment portal transaction failed.');
             }
             $this->db->trans_commit();
+
+            $this->sync_after_commit();
 
             $fresh = $this->load_context($token, false);
             $this->render($token, $fresh, $result);
@@ -179,13 +183,29 @@ class Appointment_portal extends EA_Controller
         $this->audit($context, 'confirm', 'confirmed');
 
         if (!empty($appointment['id_google_calendar']) || !empty($appointment['id_caldav_calendar'])) {
+            $this->appointment_to_sync = (int) $appointment['id'];
+        }
+        return 'confirmed';
+    }
+
+    private function sync_after_commit(): void
+    {
+        if ($this->appointment_to_sync === null) {
+            return;
+        }
+
+        try {
+            $appointment = $this->appointments_model->find($this->appointment_to_sync);
             $service = $this->services_model->find((int) $appointment['id_services']);
             $provider = $this->providers_model->find((int) $appointment['id_users_provider']);
             $customer = $this->customers_model->find((int) $appointment['id_users_customer']);
             $settings = $this->settings_model->get();
             $this->synchronization->sync_appointment_saved($appointment, $service, $provider, $customer, $settings);
+        } catch (Throwable $e) {
+            // The committed EasyAppointments state is authoritative. The scheduled
+            // calendar sync provides the retry path without holding database locks.
+            log_message('error', 'Appointment portal post-commit sync failed: ' . get_class($e));
         }
-        return 'confirmed';
     }
 
     private function save_missing_data(array $context): string

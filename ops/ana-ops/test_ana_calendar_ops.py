@@ -91,7 +91,26 @@ class AnaCalendarOpsTests(unittest.TestCase):
             self.assertEqual(ops.pending_no_response_rows(), [])
         statement = sql.call_args.args[0]
         self.assertIn("response_deadline <= now()", statement)
+        self.assertIn("status='reschedule_requested'", statement)
         self.assertNotIn("interval '1 day'", statement)
+
+    def test_rebooking_request_alerts_ana_without_cancelling(self):
+        row = {
+            "id": 7, "appointment_id": 44, "name": "Paciente Prueba",
+            "start": "2026-09-01 10:00:00", "service": "Consulta",
+            "kind": "rebooking",
+        }
+        with (
+            patch.object(ops, "pending_no_response_rows", return_value=[row]),
+            patch.object(ops, "send_whatsapp", return_value=(True, "dry-run")) as send,
+            patch.object(ops, "record_run"),
+            patch.object(ops, "log"),
+        ):
+            self.assertEqual(ops.alert_no_response(dry_run=True), 0)
+        text = send.call_args.args[1]
+        self.assertIn("solicitaron reprogramar", text)
+        self.assertIn("siguen reservados", text)
+        self.assertNotIn("cancelado ningún", text.lower())
 
     def test_operational_report_is_for_carlos_and_nontechnical(self):
         text = ops.operational_report_text([
@@ -123,6 +142,17 @@ class AnaCalendarOpsTests(unittest.TestCase):
         self.assertIn("appointment_id=999001", statement)
         self.assertIn("999002", statement)
 
+    def test_portal_token_retention_is_bounded_and_only_deletes_inactive_tokens(self):
+        with (
+            patch.object(ops, "APPOINTMENT_PORTAL_RETENTION_DAYS", 180),
+            patch.object(ops, "ea_mysql") as mysql,
+        ):
+            ops.cleanup_expired_portal_tokens()
+        statement = mysql.call_args.args[0]
+        self.assertIn("INTERVAL 180 DAY", statement)
+        self.assertIn("expires_at < NOW() OR revoked_at IS NOT NULL", statement)
+        self.assertIn("created_at <", statement)
+
     def test_reminder_contains_secure_portal_url_and_whatsapp_fallback(self):
         live = appointment()
         with (
@@ -152,6 +182,7 @@ class AnaCalendarOpsTests(unittest.TestCase):
         ), patch.object(ops, "n8n_psql", side_effect=["1", ""]) as pg:
             result = ops.reconcile_confirmation_states()
         self.assertIn("status='reschedule_requested'", pg.call_args_list[0].args[0])
+        self.assertIn("IS DISTINCT FROM", pg.call_args_list[0].args[0])
         self.assertEqual(result["portal_rebooking"], 1)
 
     def test_reconciliation_prefers_latest_confirmation_after_rebooking(self):
@@ -162,6 +193,7 @@ class AnaCalendarOpsTests(unittest.TestCase):
         ), patch.object(ops, "n8n_psql", side_effect=["1", ""]) as pg:
             result = ops.reconcile_confirmation_states()
         self.assertIn("status='confirmed'", pg.call_args_list[0].args[0])
+        self.assertIn("IS DISTINCT FROM", pg.call_args_list[0].args[0])
         self.assertEqual(result["portal_confirmed"], 1)
 
     def test_changed_or_cancelled_appointment_is_revalidated_before_send(self):
